@@ -1,0 +1,16 @@
+{
+    "id": "com.projectbavn.obd",
+    "icon": {
+        "normal": "",
+        "pressed": "",
+        "disable": ""
+    },
+    "main": "OBDDashboard",
+    "type": "native",
+    "version": "1.0.0",
+    "defaultWindowType": "fullscreen",
+    "title": "OBD-II Dashboard",
+    "globalEnv": ["qt", "dbus_session"],
+    "supportedWindowType": ["NORMAL"],
+    "lafApiVersion": "2.0"
+}
