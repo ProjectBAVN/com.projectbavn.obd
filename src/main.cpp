@@ -1,7 +1,8 @@
-#include <cstdio>
-
 #include <QByteArray>
+#include <QFileInfo>
 #include <QGuiApplication>
+#include <QObject>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
@@ -20,105 +21,127 @@ constexpr unsigned int kDefaultSurfaceId = 1503000;
 leopard::Window *window = 0;
 QQmlApplicationEngine *qmlEngine = 0;
 ObdBackend *backend = 0;
-bool initialized = false;
-bool qmlLoaded = false;
-unsigned int surfaceId = kDefaultSurfaceId;
+unsigned long long lastRequestId = 0;
 
-void checkpoint(const char *text)
+void setQuickWindowVisible(bool visible)
 {
-    std::fprintf(stderr, "[OBDDashboard] %s\n", text);
-    std::fflush(stderr);
-}
-
-unsigned int resolveSurfaceId()
-{
-    const QByteArray envValue = qgetenv("OBD_SURFACE_ID");
-    if (!envValue.isEmpty()) {
-        bool ok = false;
-        const unsigned int parsed = envValue.toUInt(&ok, 10);
-        if (ok && parsed > 0)
-            return parsed;
-    }
-    return kDefaultSurfaceId;
-}
-
-void initApp()
-{
-    if (initialized)
+    if (!qmlEngine)
         return;
-
-    initialized = true;
-    surfaceId = resolveSurfaceId();
-    qputenv("QT_IVI_SURFACE_ID", QByteArray::number(surfaceId));
-
-    backend = new ObdBackend;
-    qmlEngine = new QQmlApplicationEngine;
-    qmlEngine->rootContext()->setContextProperty(QStringLiteral("Obd"), backend);
-    checkpoint("S10 initApp ready");
-}
-
-void showSurface(unsigned long long requestId, unsigned int screenId)
-{
-    if (!window) {
-        window = new leopard::Window(surfaceId);
-        window->setType("NORMAL");
-        window->setScreen(screenId);
-        window->setState(leopard::Window::NORMAL);
-    }
-
-    const bool shown = window->requestShow(requestId);
-    if (!shown) {
-        checkpoint("E12 requestShow returned false");
-        return;
-    }
-
-    if (!qmlLoaded) {
-        qmlLoaded = true;
-        qmlEngine->load(QUrl(QStringLiteral("qrc:/qml/main.qml")));
-        if (qmlEngine->rootObjects().isEmpty())
-            checkpoint("E13 QML root Window failed to load");
+    for (QObject *obj : qmlEngine->rootObjects()) {
+        if (QQuickWindow *qw = qobject_cast<QQuickWindow *>(obj)) {
+            if (visible) {
+                qw->show();
+                qw->raise();
+            } else {
+                qw->hide();
+            }
+        }
     }
 }
 
 void hideSurface(unsigned long long requestId)
 {
+    setQuickWindowVisible(false);
     if (window)
-        window->requestHide(requestId);
+        window->requestHide(requestId ? requestId : lastRequestId);
+}
+
+} // namespace
+
+class AppBridge : public QObject
+{
+    Q_OBJECT
+public:
+    explicit AppBridge(QObject *parent = 0) : QObject(parent) {}
+
+    Q_INVOKABLE void returnToLauncher()
+    {
+        const QString targetApp = QStringLiteral("com.lge.bavn.homescreen");
+        const QString dbusSend = QFileInfo::exists(QStringLiteral("/usr/bin/dbus-send"))
+                                     ? QStringLiteral("/usr/bin/dbus-send")
+                                     : QStringLiteral("dbus-send");
+        QProcess::startDetached(
+            dbusSend,
+            QStringList()
+                << QStringLiteral("--system")
+                << QStringLiteral("--print-reply")
+                << QStringLiteral("--dest=com.lge.AppManager")
+                << QStringLiteral("/com/lge/AppManager")
+                << QStringLiteral("com.lge.AppManager.launch")
+                << QStringLiteral("string:") + targetApp
+                << QStringLiteral("string:{\"windowType\":\"NORMAL\",\"visible\":true}"));
+        QTimer::singleShot(150, []() {
+            hideSurface(0);
+        });
+    }
+};
+
+namespace {
+
+AppBridge *bridge = 0;
+bool initialized = false;
+bool qmlLoaded = false;
+
+void initApp()
+{
+    if (initialized)
+        return;
+    initialized = true;
+    qputenv("QT_IVI_SURFACE_ID", QByteArray::number(kDefaultSurfaceId));
+    bridge = new AppBridge;
+    qmlEngine = new QQmlApplicationEngine;
+    backend = new ObdBackend(qmlEngine);
+    qmlEngine->rootContext()->setContextProperty(QStringLiteral("AppBridge"), bridge);
+    qmlEngine->rootContext()->setContextProperty(QStringLiteral("Obd"), backend);
+}
+
+void showSurface(unsigned long long requestId, unsigned int screenId)
+{
+    lastRequestId = requestId;
+    if (!window) {
+        window = new leopard::Window(kDefaultSurfaceId);
+        window->setType("NORMAL");
+        window->setScreen(screenId);
+        window->setState(leopard::Window::NORMAL);
+    }
+
+    if (!window->requestShow(requestId))
+        return;
+
+    if (!qmlLoaded) {
+        qmlLoaded = true;
+        qmlEngine->load(QUrl(QStringLiteral("qrc:/qml/main.qml")));
+    } else {
+        setQuickWindowVisible(true);
+    }
+
+    if (backend)
+        backend->notifySurfaceShown();
 }
 
 bool onInitialize(const leopard::LafMessage &message)
 {
-    const unsigned long long requestId = message.GetRequestId();
-    const bool visible = message.GetVisible();
-    const unsigned int screenId = message.GetScreenId();
-
     initApp();
-    if (visible)
-        showSurface(requestId, screenId);
+    if (message.GetVisible())
+        showSurface(message.GetRequestId(), message.GetScreenId());
     else
-        hideSurface(requestId);
+        hideSurface(message.GetRequestId());
     return true;
 }
 
 void onRelaunch(const leopard::LafMessage &message)
 {
-    const unsigned long long requestId = message.GetRequestId();
-    const bool visible = message.GetVisible();
-    const unsigned int screenId = message.GetScreenId();
-
     initApp();
-    if (visible)
-        showSurface(requestId, screenId);
+    if (message.GetVisible())
+        showSurface(message.GetRequestId(), message.GetScreenId());
     else
-        hideSurface(requestId);
+        hideSurface(message.GetRequestId());
 }
 
 } // namespace
 
 int main(int argc, char **argv)
 {
-    checkpoint("S00 starting");
-
     QGuiApplication app(argc, argv, 0x050602);
     qRegisterMetaType<QQuickWindow *>("QQuickWindow*");
 
@@ -128,7 +151,6 @@ int main(int argc, char **argv)
 
     QTimer::singleShot(2000, []() {
         if (!initialized) {
-            checkpoint("S90 VM fallback bootstrap");
             initApp();
             showSurface(1, 0);
         }
@@ -136,3 +158,5 @@ int main(int argc, char **argv)
 
     return app.exec();
 }
+
+#include "main.moc"
