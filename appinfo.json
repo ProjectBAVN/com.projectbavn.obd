@@ -7,7 +7,7 @@
     },
     "main": "OBDDashboard",
     "type": "native",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "defaultWindowType": "fullscreen",
     "title": "Vehículo",
     "globalEnv": ["qt", "dbus_session"],

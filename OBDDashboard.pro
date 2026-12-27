@@ -8,7 +8,13 @@ CONFIG -= app_bundle
 
 INCLUDEPATH += $$PWD/include $$PWD/../../include
 
-LIBS += -llaf-core -llaf-window -ldl
+exists($$PWD/../../sdk/projectbavn/projectbavn.pri) {
+    include($$PWD/../../sdk/projectbavn/projectbavn.pri)
+} else {
+    include(/opt/medianav/sdk/projectbavn/projectbavn.pri)
+}
+
+LIBS += -llaf-core -llaf-window
 
 HEADERS += \
     src/ObdBackend.h
